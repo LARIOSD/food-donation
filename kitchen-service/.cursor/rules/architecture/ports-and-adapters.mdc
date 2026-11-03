@@ -1,0 +1,25 @@
+---
+description: Carpetas de puertos y adaptadores de este servicio Node.
+globs: src/**/*.ts
+alwaysApply: false
+---
+
+# Puertos y adaptadores
+
+- `domain` y `application` no importan Express, Axios, DynamoDB ni SQS.
+- Un puerto es una interfaz. El adaptador la implementa. El servicio de aplicación recibe puertos por argumento y no resuelve el contenedor por dentro.
+- La regla de negocio vive en `application/*.service.ts`.
+- El adaptador de entrada HTTP es la ruta en `presentation/api/server.ts` más `validateRequest` y el handler. El middleware valida params, query y body. El handler llama al servicio y mapea la respuesta.
+- `adapters` es el único lugar del SDK de AWS, de Axios hacia otro servicio o la plaza, y del `retry` de integraciones (`adapters/retry.ts`).
+- No se comparten tipos de dominio con el otro servicio; se comparte un contrato.
+
+## Raíz de `src/`
+
+- Solo: `index.ts` (arranque), `lambda.ts` / `*-lambda.ts` (reexport de una línea + `reflect-metadata`), `config.ts`, `errors.ts`, y utilidades transversales que no son de un adaptador (p. ej. `sleep.ts` si aplica).
+- Sin lógica de handler ni SDK en la raíz.
+
+## `presentation/`
+
+- HTTP en `presentation/api`.
+- Cada canal Lambda en su carpeta (`worker`, `realtime`, `assistant`, `docs`, `allocate`, `seed`, …) con el cuerpo ahí (`handler.ts` o el módulo del canal).
+- El entrypoint de CloudFormation en la raíz solo reexporta ese `handler`. No muevas el path `dist/<name>.handler` del YAML.

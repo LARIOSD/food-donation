@@ -1,0 +1,186 @@
+openapi: 3.0.3
+info:
+  title: Pantry Service HTTP API
+  version: 1.0.0
+  description: |
+    HTTP pública de bodega (lectura de inventario y compras).
+    En local escucha en el puerto 3001. En AWS la URL es el export `PantryHttpUrl`
+    (API Gateway HTTP API, payload 2.0).
+    `allocate` es un comando interno por `lambda:InvokeFunction` y no forma parte de esta API.
+servers:
+  - url: http://localhost:3001
+    description: Desarrollo local
+tags:
+  - name: health
+  - name: inventory
+  - name: purchases
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: Estado del servicio
+      operationId: getHealth
+      responses:
+        '200':
+          description: Servicio disponible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /inventory:
+    get:
+      tags: [inventory]
+      summary: Leer inventario actual
+      operationId: getInventory
+      responses:
+        '200':
+          description: Stock por ingrediente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryResponse'
+        '500':
+          description: Fallo al leer DynamoDB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              example:
+                error: No se pudo leer el inventario
+  /purchases:
+    get:
+      tags: [purchases]
+      summary: Historial de compras en la plaza
+      description: |
+        Sin query params devuelve todas las compras.
+        Con `from` y `to` (ambos requeridos juntos, ISO date-time) filtra el rango;
+        `to` debe ser mayor o igual que `from`.
+      operationId: getPurchases
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Compras registradas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchasesResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '500':
+          description: Fallo al leer DynamoDB
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              example:
+                error: No se pudo leer el historial de compras
+components:
+  responses:
+    Error:
+      description: Error de validación
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+  schemas:
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    IngredientName:
+      type: string
+      enum:
+        - tomato
+        - lemon
+        - potato
+        - rice
+        - ketchup
+        - lettuce
+        - onion
+        - cheese
+        - meat
+        - chicken
+    Inventory:
+      type: object
+      required:
+        - tomato
+        - lemon
+        - potato
+        - rice
+        - ketchup
+        - lettuce
+        - onion
+        - cheese
+        - meat
+        - chicken
+      properties:
+        tomato:
+          type: number
+        lemon:
+          type: number
+        potato:
+          type: number
+        rice:
+          type: number
+        ketchup:
+          type: number
+        lettuce:
+          type: number
+        onion:
+          type: number
+        cheese:
+          type: number
+        meat:
+          type: number
+        chicken:
+          type: number
+    InventoryResponse:
+      type: object
+      required: [inventory]
+      properties:
+        inventory:
+          $ref: '#/components/schemas/Inventory'
+    PurchaseRecord:
+      type: object
+      required: [ingredient, quantity, quantityBought, at, suffix]
+      properties:
+        ingredient:
+          $ref: '#/components/schemas/IngredientName'
+        quantity:
+          type: number
+        quantityBought:
+          type: number
+        at:
+          type: string
+          format: date-time
+        suffix:
+          type: string
+    PurchasesResponse:
+      type: object
+      required: [purchases]
+      properties:
+        purchases:
+          type: array
+          items:
+            $ref: '#/components/schemas/PurchaseRecord'

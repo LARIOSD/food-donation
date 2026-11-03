@@ -1,0 +1,10 @@
+---
+description: AWS: IAM mínimo, sin secrets en código, región y recursos explícitos. Use when calling AWS services, writing SDK code, or defining IAM.
+alwaysApply: false
+---
+
+# AWS
+
+- Concede las acciones IAM mínimas que el adaptador necesita.
+- No pongas credenciales, account ids ni secrets en el código fuente.
+- Pasa región e ids de recurso de forma explícita. No dependas de un default ambiental para un write.

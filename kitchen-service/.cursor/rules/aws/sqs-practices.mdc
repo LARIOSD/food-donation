@@ -1,0 +1,12 @@
+---
+description: Cola SQS: SDK en el adaptador, mensaje de orden completa e worker idempotente.
+globs: "{src/adapters/SqsQueue.ts,src/application/create-orders.service.ts,src/application/process-order.service.ts,src/presentation/worker/**/*.ts}"
+alwaysApply: false
+---
+
+# SQS
+
+- La cola recibe una orden completa. No partas un plato en mensajes por ingrediente.
+- El worker puede repetir un mensaje. Procesar dos veces no descuenta dos veces ni entrega dos veces.
+- URL, región y endpoint salen de la configuración. Sin credenciales en el código.
+- El SDK de SQS vive solo en el adaptador de la cola.

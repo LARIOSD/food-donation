@@ -1,0 +1,239 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Bodega. HTTP API de lectura, Lambda allocate por invoke y tabla pantry.
+
+Parameters:
+  CorsOrigins:
+    Type: CommaDelimitedList
+    Default: http://localhost:8080
+
+Resources:
+  PantryTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: pantry
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: type
+          AttributeType: S
+        - AttributeName: at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: purchases-by-at
+          KeySchema:
+            - AttributeName: type
+              KeyType: HASH
+            - AttributeName: at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  HttpRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: pantry-http
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt PantryTable.Arn
+                  - !Sub ${PantryTable.Arn}/index/purchases-by-at
+
+  AllocateRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: pantry-allocate
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:TransactWriteItems
+                Resource:
+                  - !GetAtt PantryTable.Arn
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
+                Condition:
+                  StringEquals:
+                    events:source: pantry.inventory
+
+  SeedRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: pantry-seed
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt PantryTable.Arn
+
+  HttpFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: pantry-http
+      Runtime: nodejs20.x
+      Handler: dist/lambda.handler
+      Timeout: 30
+      Role: !GetAtt HttpRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          PANTRY_TABLE: !Ref PantryTable
+          DYNAMO_REGION: !Ref AWS::Region
+          CORS_ORIGINS: !Join [',', !Ref CorsOrigins]
+
+  AllocateFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: pantry-allocate
+      Runtime: nodejs20.x
+      Handler: dist/allocate-lambda.handler
+      Timeout: 60
+      Role: !GetAtt AllocateRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          PANTRY_TABLE: !Ref PantryTable
+          DYNAMO_REGION: !Ref AWS::Region
+          EVENT_BUS_NAME: default
+
+  SeedFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: pantry-seed
+      Runtime: nodejs20.x
+      Handler: dist/seed-lambda.handler
+      Timeout: 60
+      Role: !GetAtt SeedRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          PANTRY_TABLE: !Ref PantryTable
+          DYNAMO_REGION: !Ref AWS::Region
+          INITIAL_STOCK: '5'
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: pantry-http
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: !Ref CorsOrigins
+        AllowMethods: [GET, OPTIONS]
+        AllowHeaders: [content-type]
+
+  HttpIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt HttpFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  HealthRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /health
+      Target: !Sub integrations/${HttpIntegration}
+
+  InventoryRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /inventory
+      Target: !Sub integrations/${HttpIntegration}
+
+  PurchasesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /purchases
+      Target: !Sub integrations/${HttpIntegration}
+
+  HttpStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+
+  HttpInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref HttpFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+Outputs:
+  PantryHttpUrl:
+    Value: !GetAtt HttpApi.ApiEndpoint
+    Export: { Name: PantryHttpUrl }
+  PantryHttpApiArn:
+    Value: !Sub arn:aws:apigateway:${AWS::Region}::/apis/${HttpApi}
+    Export: { Name: PantryHttpApiArn }
+  PantryAllocateFunctionArn:
+    Value: !GetAtt AllocateFunction.Arn
+    Export: { Name: PantryAllocateFunctionArn }
+  PantryTableArn:
+    Value: !GetAtt PantryTable.Arn
+    Export: { Name: PantryTableArn }
+  PantrySeedFunctionArn:
+    Value: !GetAtt SeedFunction.Arn
+    Export: { Name: PantrySeedFunctionArn }

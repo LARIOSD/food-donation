@@ -1,0 +1,527 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Cocina. HTTP API de pedidos, worker FIFO, asistente por Function URL y manual en Knowledge Base.
+
+Parameters:
+  CorsOrigins:
+    Type: CommaDelimitedList
+    Default: http://localhost:8080
+  PantryAllocateFunctionArn:
+    Type: String
+  PantryHttpUrl:
+    Type: String
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+
+Resources:
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: kitchen-orders
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: type
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: type-createdAt-index
+          KeySchema:
+            - AttributeName: type
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  OrdersDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: orders-dlq.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: false
+
+  OrdersDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: kitchen-orders-dlq-visible
+      AlarmDescription: Pedidos en la DLQ de cocina
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt OrdersDlq.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  OrdersQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: orders.fifo
+      FifoQueue: true
+      ContentBasedDeduplication: false
+      VisibilityTimeout: 180
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrdersDlq.Arn
+        maxReceiveCount: 3
+
+  HttpRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: kitchen-http
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt OrdersTable.Arn
+                  - !Sub ${OrdersTable.Arn}/index/type-createdAt-index
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt OrdersQueue.Arn
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: kitchen-worker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - sqs:ChangeMessageVisibility
+                Resource: !GetAtt OrdersQueue.Arn
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Ref PantryAllocateFunctionArn
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !Sub arn:aws:events:${AWS::Region}:${AWS::AccountId}:event-bus/default
+                Condition:
+                  StringEquals:
+                    events:source: kitchen.orders
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt OrdersTable.Arn
+                  - !Sub ${OrdersTable.Arn}/index/type-createdAt-index
+
+  AssistantRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: kitchen-assistant
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt OrdersTable.Arn
+                  - !Sub ${OrdersTable.Arn}/index/type-createdAt-index
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt OrdersQueue.Arn
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}
+              - Effect: Allow
+                Action: bedrock:Retrieve
+                Resource: !GetAtt KnowledgeBase.KnowledgeBaseArn
+
+  DocsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: kitchen-docs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub ${ManualBucket.Arn}/*
+              - Effect: Allow
+                Action: bedrock:StartIngestionJob
+                Resource:
+                  - !GetAtt KnowledgeBase.KnowledgeBaseArn
+                  - !Sub ${KnowledgeBase.KnowledgeBaseArn}/*
+
+  KnowledgeBaseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/*
+      Policies:
+        - PolicyName: kitchen-kb
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.titan-embed-text-v2:0
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${ManualBucket.Arn}/*
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt ManualBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3vectors:GetIndex
+                  - s3vectors:QueryVectors
+                  - s3vectors:PutVectors
+                  - s3vectors:GetVectors
+                  - s3vectors:DeleteVectors
+                Resource: !GetAtt VectorIndex.IndexArn
+
+  ManualBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub kitchen-manual-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  VectorBucket:
+    Type: AWS::S3Vectors::VectorBucket
+    Properties:
+      VectorBucketName: !Sub kitchen-vectors-${AWS::AccountId}
+
+  VectorIndex:
+    Type: AWS::S3Vectors::Index
+    Properties:
+      VectorBucketArn: !GetAtt VectorBucket.VectorBucketArn
+      IndexName: journey
+      DataType: float32
+      Dimension: 1024
+      DistanceMetric: cosine
+
+  KnowledgeBase:
+    Type: AWS::Bedrock::KnowledgeBase
+    Properties:
+      Name: kitchen-journey
+      RoleArn: !GetAtt KnowledgeBaseRole.Arn
+      KnowledgeBaseConfiguration:
+        Type: VECTOR
+        VectorKnowledgeBaseConfiguration:
+          EmbeddingModelArn: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.titan-embed-text-v2:0
+          EmbeddingModelConfiguration:
+            BedrockEmbeddingModelConfiguration:
+              Dimensions: 1024
+      StorageConfiguration:
+        Type: S3_VECTORS
+        S3VectorsConfiguration:
+          IndexArn: !GetAtt VectorIndex.IndexArn
+          VectorBucketArn: !GetAtt VectorBucket.VectorBucketArn
+
+  ManualDataSource:
+    Type: AWS::Bedrock::DataSource
+    Properties:
+      KnowledgeBaseId: !Ref KnowledgeBase
+      Name: journey-manual
+      DataSourceConfiguration:
+        Type: S3
+        S3Configuration:
+          BucketArn: !GetAtt ManualBucket.Arn
+
+  HttpFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: kitchen-http
+      Runtime: nodejs20.x
+      Handler: dist/lambda.handler
+      Timeout: 30
+      Role: !GetAtt HttpRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          CORS_ORIGINS: !Join [',', !Ref CorsOrigins]
+          KITCHEN_ORDERS_TABLE: !Ref OrdersTable
+          SQS_ORDERS_QUEUE_URL: !Ref OrdersQueue
+          SQS_REGION: !Ref AWS::Region
+          PANTRY_URL: !Ref PantryHttpUrl
+          PANTRY_ALLOCATE_FUNCTION_ARN: !Ref PantryAllocateFunctionArn
+          EVENT_BUS_NAME: default
+
+  WorkerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: kitchen-worker
+      Runtime: nodejs20.x
+      Handler: dist/worker-lambda.handler
+      Timeout: 120
+      Role: !GetAtt WorkerRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          KITCHEN_ORDERS_TABLE: !Ref OrdersTable
+          SQS_ORDERS_QUEUE_URL: !Ref OrdersQueue
+          SQS_REGION: !Ref AWS::Region
+          PANTRY_ALLOCATE_FUNCTION_ARN: !Ref PantryAllocateFunctionArn
+          EVENT_BUS_NAME: default
+
+  WorkerMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt OrdersQueue.Arn
+      FunctionName: !Ref WorkerFunction
+      BatchSize: 1
+      Enabled: true
+      ScalingConfig:
+        MaximumConcurrency: 2
+
+  AssistantFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: kitchen-assistant
+      Runtime: nodejs20.x
+      Handler: dist/assistant-lambda.handler
+      Timeout: 90
+      Role: !GetAtt AssistantRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          CORS_ORIGINS: !Join [',', !Ref CorsOrigins]
+          KITCHEN_ORDERS_TABLE: !Ref OrdersTable
+          SQS_ORDERS_QUEUE_URL: !Ref OrdersQueue
+          SQS_REGION: !Ref AWS::Region
+          PANTRY_URL: !Ref PantryHttpUrl
+          PANTRY_ALLOCATE_FUNCTION_ARN: !Ref PantryAllocateFunctionArn
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          JOURNEY_KNOWLEDGE_BASE_ID: !Ref KnowledgeBase
+          EVENT_BUS_NAME: default
+
+  AssistantUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref AssistantFunction
+      AuthType: NONE
+
+  AssistantUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      FunctionName: !Ref AssistantFunction
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  AssistantPublicInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AssistantFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  DocsFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: kitchen-docs
+      Runtime: nodejs20.x
+      Handler: dist/docs-lambda.handler
+      Timeout: 60
+      Role: !GetAtt DocsRole.Arn
+      Code: ../bundle
+      Environment:
+        Variables:
+          MANUAL_BUCKET: !Ref ManualBucket
+          JOURNEY_KNOWLEDGE_BASE_ID: !Ref KnowledgeBase
+          JOURNEY_DATA_SOURCE_ID: !GetAtt ManualDataSource.DataSourceId
+
+  DocsInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DocsFunction
+      Principal: s3.amazonaws.com
+      SourceArn: !GetAtt ManualBucket.Arn
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: kitchen-http
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: !Ref CorsOrigins
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [content-type, idempotency-key]
+
+  HttpIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt HttpFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  HealthRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /health
+      Target: !Sub integrations/${HttpIntegration}
+  RecipesRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /recipes
+      Target: !Sub integrations/${HttpIntegration}
+  OrdersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /orders
+      Target: !Sub integrations/${HttpIntegration}
+  OrderEventsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /orders/{id}/events
+      Target: !Sub integrations/${HttpIntegration}
+  CreateOrdersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /orders
+      Target: !Sub integrations/${HttpIntegration}
+  AnalyticsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: GET /analytics
+      Target: !Sub integrations/${HttpIntegration}
+
+  HttpStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+      RouteSettings:
+        POST /orders:
+          ThrottlingBurstLimit: 5
+          ThrottlingRateLimit: 2
+
+  HttpInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref HttpFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*
+
+Outputs:
+  KitchenHttpUrl:
+    Value: !GetAtt HttpApi.ApiEndpoint
+    Export: { Name: KitchenHttpUrl }
+  KitchenHttpApiArn:
+    Value: !Sub arn:aws:apigateway:${AWS::Region}::/apis/${HttpApi}
+    Export: { Name: KitchenHttpApiArn }
+  KitchenWorkerFunctionArn:
+    Value: !GetAtt WorkerFunction.Arn
+    Export: { Name: KitchenWorkerFunctionArn }
+  OrdersQueueArn:
+    Value: !GetAtt OrdersQueue.Arn
+    Export: { Name: OrdersQueueArn }
+  OrdersTableArn:
+    Value: !GetAtt OrdersTable.Arn
+    Export: { Name: OrdersTableArn }
+  AssistantFunctionUrl:
+    Value: !GetAtt AssistantUrl.FunctionUrl
+    Export: { Name: AssistantFunctionUrl }
+  AssistantFunctionArn:
+    Value: !GetAtt AssistantFunction.Arn
+    Export: { Name: AssistantFunctionArn }
+  ManualBucketName:
+    Value: !Ref ManualBucket
+    Export: { Name: ManualBucketName }
+  KnowledgeBaseArn:
+    Value: !GetAtt KnowledgeBase.KnowledgeBaseArn
+    Export: { Name: KnowledgeBaseArn }
+  DocsFunctionArn:
+    Value: !GetAtt DocsFunction.Arn
+    Export: { Name: DocsFunctionArn }

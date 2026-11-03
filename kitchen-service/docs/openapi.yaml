@@ -1,0 +1,506 @@
+openapi: 3.0.3
+info:
+  title: Kitchen Service HTTP API
+  version: 1.0.0
+  description: |
+    HTTP pública de cocina (pedidos, recetas, eventos y analytics).
+    En local escucha en el puerto 3002. En AWS la URL es el export `KitchenHttpUrl`
+    (API Gateway HTTP API, payload 2.0).
+    El asistente (`POST /assistant`) sale por Function URL y no forma parte de esta API.
+servers:
+  - url: http://localhost:3002
+    description: Desarrollo local
+tags:
+  - name: health
+  - name: recipes
+  - name: orders
+  - name: analytics
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: Estado del servicio
+      operationId: getHealth
+      responses:
+        '200':
+          description: Servicio disponible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /recipes:
+    get:
+      tags: [recipes]
+      summary: Listar recetas
+      operationId: getRecipes
+      responses:
+        '200':
+          description: Catálogo de las seis recetas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecipesResponse'
+  /orders:
+    get:
+      tags: [orders]
+      summary: Listar órdenes
+      operationId: getOrders
+      responses:
+        '200':
+          description: Todas las órdenes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrdersResponse'
+        '500':
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [orders]
+      summary: Crear lote de órdenes
+      description: |
+        Encola un plato por unidad pedida. Responde 202 con los id creados;
+        no prepara el plato en esta invocación.
+      operationId: createOrders
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrdersBody'
+      responses:
+        '202':
+          description: Órdenes aceptadas y encoladas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateOrdersResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+  /orders/{id}/events:
+    get:
+      tags: [orders]
+      summary: Eventos de una orden
+      operationId: getOrderEvents
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Timeline de la orden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderEventsResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /analytics:
+    get:
+      tags: [analytics]
+      summary: Hechos de la jornada
+      description: |
+        Agrega órdenes y compras en el rango `[from, to]`.
+        `to` debe ser mayor o igual que `from` y la ventana no puede superar 90 días.
+      operationId: getAnalytics
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Hechos agregados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsFacts'
+        '400':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '502':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Clave de 1 a 128 caracteres. Un reintento reutiliza los id ya creados.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+  responses:
+    Error:
+      description: Error de validación o de negocio
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+  schemas:
+    ErrorBody:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    IngredientName:
+      type: string
+      enum:
+        - tomato
+        - lemon
+        - potato
+        - rice
+        - ketchup
+        - lettuce
+        - onion
+        - cheese
+        - meat
+        - chicken
+    RecipeItem:
+      type: object
+      required: [ingredient, quantity]
+      properties:
+        ingredient:
+          $ref: '#/components/schemas/IngredientName'
+        quantity:
+          type: number
+    Recipe:
+      type: object
+      required: [id, name, items]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeItem'
+    RecipesResponse:
+      type: object
+      required: [recipes]
+      properties:
+        recipes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipe'
+    OrderStatus:
+      type: string
+      enum: [queued, preparing, delivered, failed]
+    Order:
+      type: object
+      required: [id, recipeId, status]
+      properties:
+        id:
+          type: string
+        recipeId:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        error:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    OrdersResponse:
+      type: object
+      required: [orders]
+      properties:
+        orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+    CreateOrdersBody:
+      type: object
+      required: [count]
+      properties:
+        count:
+          type: integer
+          minimum: 1
+          maximum: 1000
+    CreateOrdersResponse:
+      type: object
+      required: [created]
+      properties:
+        created:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+    OrderEventType:
+      type: string
+      enum: [queued, preparing, allocated, purchased, delivered, failed]
+    OrderEventData:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeItem'
+        ingredient:
+          $ref: '#/components/schemas/IngredientName'
+        quantityBought:
+          type: number
+        error:
+          type: string
+        reason:
+          type: string
+    OrderEvent:
+      type: object
+      required: [orderId, at, type]
+      properties:
+        orderId:
+          type: string
+        at:
+          type: string
+          format: date-time
+        type:
+          $ref: '#/components/schemas/OrderEventType'
+        data:
+          $ref: '#/components/schemas/OrderEventData'
+    OrderEventsResponse:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderEvent'
+    AnalyticsTotals:
+      type: object
+      required:
+        - orders
+        - queued
+        - preparing
+        - delivered
+        - failed
+        - pending
+        - purchaseCount
+        - quantityBought
+        - avgCycleMs
+        - measuredCycles
+      properties:
+        orders:
+          type: number
+        queued:
+          type: number
+        preparing:
+          type: number
+        delivered:
+          type: number
+        failed:
+          type: number
+        pending:
+          type: number
+        purchaseCount:
+          type: number
+        quantityBought:
+          type: number
+        avgCycleMs:
+          type: number
+          nullable: true
+        measuredCycles:
+          type: number
+    AnalyticsComparison:
+      type: object
+      required: [metric, current, previous, absolute, percent]
+      properties:
+        metric:
+          type: string
+        current:
+          type: number
+        previous:
+          type: number
+        absolute:
+          type: number
+        percent:
+          type: number
+          nullable: true
+    AnalyticsBucket:
+      type: object
+      required:
+        - period
+        - orders
+        - delivered
+        - failed
+        - pending
+        - quantityBought
+        - purchaseCount
+        - avgCycleMs
+      properties:
+        period:
+          type: string
+        orders:
+          type: number
+        delivered:
+          type: number
+        failed:
+          type: number
+        pending:
+          type: number
+        quantityBought:
+          type: number
+        purchaseCount:
+          type: number
+        avgCycleMs:
+          type: number
+          nullable: true
+    IngredientMetric:
+      type: object
+      required:
+        - ingredient
+        - consumed
+        - deliveredPlates
+        - purchaseCount
+        - quantityBought
+        - partialPurchases
+        - failedOrders
+        - stockNow
+      properties:
+        ingredient:
+          $ref: '#/components/schemas/IngredientName'
+        consumed:
+          type: number
+        deliveredPlates:
+          type: number
+        purchaseCount:
+          type: number
+        quantityBought:
+          type: number
+        partialPurchases:
+          type: number
+        failedOrders:
+          type: number
+        stockNow:
+          type: number
+    RecipeMetric:
+      type: object
+      required: [recipeId, name, orders]
+      properties:
+        recipeId:
+          type: string
+        name:
+          type: string
+        orders:
+          type: number
+    AnalyticsSituation:
+      type: object
+      required: [level, code, message]
+      properties:
+        level:
+          type: string
+          enum: [critical, attention, normal]
+        code:
+          type: string
+        message:
+          type: string
+        ingredient:
+          $ref: '#/components/schemas/IngredientName'
+        metric:
+          type: string
+        current:
+          type: number
+        previous:
+          type: number
+    AnalyticsFacts:
+      type: object
+      required:
+        - from
+        - to
+        - previousFrom
+        - previousTo
+        - granularity
+        - complete
+        - totals
+        - previousTotals
+        - comparisons
+        - buckets
+        - ingredients
+        - recipes
+        - situations
+        - notes
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        previousFrom:
+          type: string
+          format: date-time
+        previousTo:
+          type: string
+          format: date-time
+        granularity:
+          type: string
+          enum: [hour, day]
+        complete:
+          type: boolean
+        totals:
+          allOf:
+            - $ref: '#/components/schemas/AnalyticsTotals'
+          nullable: true
+        previousTotals:
+          allOf:
+            - $ref: '#/components/schemas/AnalyticsTotals'
+          nullable: true
+        comparisons:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnalyticsComparison'
+        buckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnalyticsBucket'
+        ingredients:
+          type: array
+          items:
+            $ref: '#/components/schemas/IngredientMetric'
+        recipes:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecipeMetric'
+        situations:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnalyticsSituation'
+        notes:
+          type: array
+          items:
+            type: string

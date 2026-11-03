@@ -1,0 +1,14 @@
+---
+description: Errores de aplicación, validación, configuración e integración. No uses Error genérico.
+globs: "{src,test}/**/*.ts"
+alwaysApply: false
+---
+
+# Errores
+
+- `DomainError` en la regla de negocio.
+- `ValidationError` cuando falla un schema.
+- `ConfigError` si falta configuración.
+- `IntegrationError` y `TimeoutError` solo en el adaptador de salida.
+- No lances `Error` genérico desde aplicación o adaptadores.
+- El handler no traduce el error a HTTP. `handle-error.ts` mapea `ValidationError` a 400, `DomainError` a 422, `IntegrationError` a 502, `TimeoutError` a 504 y el resto a 500.

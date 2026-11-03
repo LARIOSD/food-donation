@@ -1,0 +1,11 @@
+{
+  "autoRun": {
+    "block_instructions": [
+      "Ask for approval before git push --force, git reset --hard, and before git commit or git push when the user did not ask for that action in the message.",
+      "Ask for approval before SQL that drops or truncates data, including DROP, TRUNCATE, and DELETE without a WHERE clause, and before migrations aimed at production.",
+      "Ask for approval before destructive or identity AWS actions, including delete-, terminate-, IAM changes, and deploys to production.",
+      "Ask for approval before MongoDB dropDatabase, drop(), and deleteMany with an empty filter.",
+      "Do not execute project .sql files against any database. Do not run psql -f, a database client, or MCP statements that apply CREATE, CREATE OR REPLACE, ALTER, DROP, INSERT, UPDATE, DELETE, or CALL taken from a .sql file in this repository. Editing the .sql file is allowed."
+    ]
+  }
+}

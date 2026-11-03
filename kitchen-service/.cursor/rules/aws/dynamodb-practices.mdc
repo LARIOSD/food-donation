@@ -1,0 +1,18 @@
+---
+description: DynamoDB solo en el adaptador, con clave PK/SK, nombres kebab-case y tipos enteros o ISO-8601.
+globs: "{src/adapters/Dynamo*.ts,src/adapters/schemas/**/*.ts,src/adapters/assertPersistable.ts,src/adapters/ensure*.ts,src/adapters/*Keys.ts}"
+alwaysApply: false
+---
+
+# DynamoDB
+
+- El SDK se usa solo en el adaptador de salida.
+- La clave es `PK` y `SK`, ambas string. Nombra los atributos que lees y escribes.
+- Región, tabla y endpoint salen de la configuración. Sin credenciales en el código.
+- El nombre de la tabla es kebab-case de dominio (`pantry`, `kitchen-orders`). La variable es `PANTRY_TABLE` o `KITCHEN_ORDERS_TABLE`, con default en `config.ts`.
+- Los atributos usan palabras completas (`quantity`, no `qty`). El discriminador `type` es PascalCase singular (`Order`, `Inventory`, `Purchase`, `Allocation`, `OrderEvent`).
+- Las cantidades son enteras: stock `>= 0`; pedido y compra `> 0`. Las fechas son string ISO-8601: `updatedAt` si el ítem cambia, `at` si es un hecho que no se edita.
+- Un ítem que solo se agrega usa sort key `KIND#<iso>#<sufijo>`.
+- No persistas claves de índice si `CreateTable` no declara ese índice y ninguna consulta lo usa.
+- En expresiones, `status`, `type` y `data` van con `ExpressionAttributeNames`.
+- Todo ítem que se escribe pasa antes por su schema Joi de `adapters/schemas` con `assertPersistable`. Esa validación no se repite en el servicio.

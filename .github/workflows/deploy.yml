@@ -1,0 +1,245 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: services-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: pantry-service/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: |
+            pantry-service/pnpm-lock.yaml
+            kitchen-service/pnpm-lock.yaml
+      - name: Test and build pantry
+        run: |
+          set -euo pipefail
+          cd pantry-service
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm run test:coverage
+          pnpm run build
+      - name: Test and build kitchen
+        run: |
+          set -euo pipefail
+          cd kitchen-service
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm run test:coverage
+          pnpm run build
+
+  changes:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      pantry: ${{ steps.filter.outputs.pantry }}
+      kitchen: ${{ steps.filter.outputs.kitchen }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "pantry=true" >> "$GITHUB_OUTPUT"
+            echo "kitchen=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "${BEFORE}" ] || [ "${BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+            files=$(git ls-files)
+          else
+            files=$(git diff --name-only "${BEFORE}" "${SHA}")
+          fi
+          python3 - "$files" <<'PY'
+          import os, sys
+          files = sys.argv[1].splitlines()
+          def flagged(prefix):
+              matched = [path for path in files if path.startswith(prefix)]
+              real = [path for path in matched if os.path.basename(path).lower() != "readme.md"]
+              return "true" if real else "false"
+          kitchen = flagged('kitchen-service/')
+          pantry = "true" if flagged('pantry-service/') == "true" or kitchen == "true" else "false"
+          print(f"pantry={pantry}")
+          print(f"kitchen={kitchen}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"pantry={pantry}\n")
+              handle.write(f"kitchen={kitchen}\n")
+          PY
+
+  pantry:
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.pantry == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: pantry-service/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: pantry-service/pnpm-lock.yaml
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Test, build and deploy pantry
+        env:
+          ARTIFACT: ${{ vars.CFN_ARTIFACT_BUCKET }}
+          CORS: ${{ vars.CORS_ORIGINS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CORS}" ]; then
+            echo "CORS_ORIGINS está vacío. Configura la variable del repo antes de desplegar."
+            exit 1
+          fi
+          cd pantry-service
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm test
+          pnpm run build
+          rm -rf bundle
+          mkdir bundle
+          cp package.json pnpm-lock.yaml bundle/
+          printf 'node-linker=hoisted\npackage-import-method=copy\n' > bundle/.npmrc
+          cd bundle
+          pnpm install --frozen-lockfile --prod
+          test ! -L node_modules/axios
+          cd ..
+          cp -r dist bundle/dist
+          aws cloudformation package \
+            --template-file infra/pantry.yaml \
+            --s3-bucket "$ARTIFACT" \
+            --output-template-file /tmp/pantry.packaged.yaml
+          aws cloudformation deploy \
+            --template-file /tmp/pantry.packaged.yaml \
+            --stack-name pantry \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides "CorsOrigins=${CORS}"
+          aws lambda invoke --function-name pantry-seed /tmp/pantry-seed.json
+          if python3 -c 'import json,sys; data=json.load(open("/tmp/pantry-seed.json")); sys.exit(1 if data.get("FunctionError") else 0)'; then
+            true
+          else
+            echo "pantry-seed falló"
+            cat /tmp/pantry-seed.json
+            exit 1
+          fi
+
+  kitchen:
+    needs: [changes, pantry]
+    if: always() && github.event_name != 'pull_request' && needs.changes.outputs.kitchen == 'true' && (needs.pantry.result == 'success' || needs.pantry.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: kitchen-service/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: kitchen-service/pnpm-lock.yaml
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Test, build and deploy kitchen and realtime
+        env:
+          ARTIFACT: ${{ vars.CFN_ARTIFACT_BUCKET }}
+          CORS: ${{ vars.CORS_ORIGINS }}
+          MODEL: ${{ vars.BEDROCK_MODEL_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CORS}" ]; then
+            echo "CORS_ORIGINS está vacío. Configura la variable del repo antes de desplegar."
+            exit 1
+          fi
+          export_value() {
+            aws cloudformation list-exports --query "Exports[?Name=='$1'].Value" --output text
+          }
+          allocate=$(export_value PantryAllocateFunctionArn)
+          pantry_url=$(export_value PantryHttpUrl)
+          if [ -z "$allocate" ] || [ "$allocate" = "None" ] || [ -z "$pantry_url" ] || [ "$pantry_url" = "None" ]; then
+            echo "Faltan los exports PantryAllocateFunctionArn o PantryHttpUrl. Bodega tiene que existir antes que cocina."
+            exit 1
+          fi
+          cd kitchen-service
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm test
+          pnpm run build
+          rm -rf bundle
+          mkdir bundle
+          cp package.json pnpm-lock.yaml bundle/
+          printf 'node-linker=hoisted\npackage-import-method=copy\n' > bundle/.npmrc
+          cd bundle
+          pnpm install --frozen-lockfile --prod
+          test ! -L node_modules/axios
+          cd ..
+          cp -r dist bundle/dist
+          aws cloudformation package \
+            --template-file infra/kitchen.yaml \
+            --s3-bucket "$ARTIFACT" \
+            --output-template-file /tmp/kitchen.packaged.yaml
+          aws cloudformation deploy \
+            --template-file /tmp/kitchen.packaged.yaml \
+            --stack-name kitchen \
+            --capabilities CAPABILITY_IAM \
+            --parameter-overrides \
+              "CorsOrigins=${CORS}" \
+              "PantryAllocateFunctionArn=${allocate}" \
+              "PantryHttpUrl=${pantry_url}" \
+              "BedrockModelId=${MODEL:-amazon.nova-lite-v1:0}"
+          aws cloudformation package \
+            --template-file infra/realtime.yaml \
+            --s3-bucket "$ARTIFACT" \
+            --output-template-file /tmp/realtime.packaged.yaml
+          aws cloudformation deploy \
+            --template-file /tmp/realtime.packaged.yaml \
+            --stack-name kitchen-realtime \
+            --capabilities CAPABILITY_IAM
+          docs_arn=$(export_value DocsFunctionArn)
+          bucket=$(export_value ManualBucketName)
+          if [ -z "$docs_arn" ] || [ "$docs_arn" = "None" ] || [ -z "$bucket" ] || [ "$bucket" = "None" ]; then
+            echo "Faltan DocsFunctionArn o ManualBucketName."
+            exit 1
+          fi
+          aws lambda invoke --function-name kitchen-docs /tmp/kitchen-docs.json
+          if python3 -c 'import json,sys; data=json.load(open("/tmp/kitchen-docs.json")); sys.exit(1 if data.get("FunctionError") else 0)'; then
+            true
+          else
+            echo "kitchen-docs falló"
+            cat /tmp/kitchen-docs.json
+            exit 1
+          fi
+          cat > /tmp/manual-notify.json <<EOF
+          {"LambdaFunctionConfigurations":[{"LambdaFunctionArn":"${docs_arn}","Events":["s3:ObjectCreated:*"]}]}
+          EOF
+          aws s3api put-bucket-notification-configuration \
+            --bucket "$bucket" \
+            --notification-configuration file:///tmp/manual-notify.json

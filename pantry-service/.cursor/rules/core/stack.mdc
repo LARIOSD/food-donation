@@ -1,0 +1,21 @@
+---
+description: Stack y prioridad de instrucciones de este servicio.
+alwaysApply: true
+---
+
+# Stack
+
+Express, Joi, tsyringe, DynamoDB, SQS, Axios. Capas: `domain`, `application`, `ports`, `adapters`, `presentation`.
+
+No uses NestJS, Inversify, Zod, PostgreSQL, MongoDB, Go ni una capa DAO. tsyringe se resuelve solo en `presentation/api/container.ts`.
+
+## Prioridad
+
+1. Seguridad y datos (`permissions.json`).
+2. Rules de este paquete.
+3. Arquitectura hexagonal de este servicio.
+4. Contratos existentes (schemas HTTP, ports, ítem persistido).
+5. Tecnología del `package.json`.
+6. TypeScript.
+7. Simplicidad y cambio quirúrgico.
+8. Performance.

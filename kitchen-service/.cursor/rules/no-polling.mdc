@@ -1,0 +1,21 @@
+---
+description: Prohíbe el sondeo para esperar datos. Siempre aplica.
+alwaysApply: true
+---
+
+# Sin sondeo
+
+No añadas sondeo para esperar un dato.
+
+Prohibido:
+
+- Un `setInterval` que llame a `fetch` o a otro cliente HTTP.
+- Un refetch periódico de un recurso.
+- Long polling HTTP.
+- Un bucle de `ReceiveMessage`, o el equivalente que reciba mensajes de la cola en ciclo.
+
+Estas tres cosas no son sondeo:
+
+- Una espera de reintento ante un fallo.
+- El keepalive de un socket que ya está abierto.
+- El reloj de la interfaz.

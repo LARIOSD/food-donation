@@ -1,0 +1,13 @@
+---
+description: Si la plaza no vende un ingrediente, el plato falla y no se descuenta ninguno de sus ingredientes.
+globs: src/application/**/*.ts
+alwaysApply: false
+---
+
+# Asignación del plato
+
+- Compra válida: `quantitySold` entero mayor que 0. Si es menor a lo que falta, se compra de nuevo.
+- Si llega `0` y el plato sigue corto, no se descuenta ningún ingrediente de ese plato.
+- Lo ya comprado en el intento queda en bodega.
+- La asignación no usa `Scan`.
+- El descuento de todos los ingredientes entra en un solo `TransactWrite` con condición de saldo, junto con el `orderId`. No deja descuentos parciales.

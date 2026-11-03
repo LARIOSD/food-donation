@@ -1,0 +1,19 @@
+---
+description: TypeScript del backend. Tipos, bordes y tests. Validación HTTP en joi-schemas.
+globs: "{src,test}/**/*.ts"
+alwaysApply: false
+---
+
+# TypeScript backend
+
+- Nunca uses `any`. Prefiere un tipo de dominio, o `unknown` con narrowing.
+- Declara el tipo de retorno en lo exportado y en los métodos de service o handler.
+- Reutiliza una interfaz existente antes de crear otra con el mismo significado.
+- Mantén estables los contratos exportados. No filtres formas de transporte a otras capas.
+- Los tests unitarios viven en `test/` espejando `src/`. No coloques `*.test.ts` junto al código de producto.
+- No apagues `strict`. No uses `// @ts-ignore` ni un cast para callar un error real.
+- `unknown` solo en un borde (`catch`, JSON externo) y estréchalo antes de usarlo.
+- No tragues un rechazo con `catch` vacío.
+- La validación estructural HTTP vive en `*.schema.ts` con Joi; ver `typescript/joi-schemas.mdc`.
+- La regla de negocio vive solo en `*.service.ts`. El handler mapea request y response y delega.
+- No repitas un chequeo que el schema ya garantiza.

@@ -1,0 +1,12 @@
+---
+description: La cocina entrega un plato solo si la bodega asignó todos los ingredientes.
+globs: src/application/**/*.ts
+alwaysApply: false
+---
+
+# Entrega de la orden
+
+- La orden se publica completa en la cola. No se parte un plato en mensajes por ingrediente.
+- `delivered` solo después de una asignación exitosa de todos los ingredientes.
+- Si la bodega responde que falta alguno, la orden pasa a `failed` con esos ingredientes. No se marca entregada.
+- Una orden ya `delivered` o `failed` no se vuelve a procesar.

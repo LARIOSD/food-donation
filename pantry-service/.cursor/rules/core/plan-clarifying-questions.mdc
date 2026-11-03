@@ -1,0 +1,14 @@
+---
+description: En Plan mode, aclarar diseño solo cuando la respuesta cambia el plan.
+alwaysApply: true
+---
+
+# Preguntas en Plan mode
+
+Antes de CreatePlan, cuando el cambio altere capa, persistencia o contrato:
+
+1. Nombra el paquete.
+2. Lee las rules cuyo glob coincide y la skill si el pedido es añadir un flujo o una ruta.
+3. Pregunta 1 o 2 cosas solo si la respuesta cambia el diseño.
+
+Si el pedido ya trae esos datos, no preguntes de más. No arranques un refactor amplio sin ese análisis.

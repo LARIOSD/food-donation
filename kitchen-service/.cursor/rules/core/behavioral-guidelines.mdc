@@ -1,0 +1,38 @@
+---
+description: Evitar sobreingeniería y mantener cambios quirúrgicos.
+alwaysApply: true
+---
+
+# Comportamiento
+
+Prioriza cautela sobre velocidad. En tareas triviales, usa juicio.
+
+Orden de calidad: corrección, mantenibilidad, legibilidad, testabilidad, performance.
+
+## Antes de codificar
+
+- Declara supuestos. Si hay duda, pregunta.
+- Si hay varias interpretaciones, presentalas.
+- Si hay un enfoque más simple, dilo.
+- Si algo no está claro, detente y nómbralo.
+
+## Simplicidad
+
+- Nada más allá del pedido.
+- Sin abstracciones, factories, interfaces ni services de un solo uso.
+- Sin configurabilidad que no se pidió.
+- Sin manejo de error para casos imposibles.
+- Sin patrones, librerías ni reescrituras que el pedido no pide.
+- Sin refactors masivos ni cambios de arquitectura ajenos a la tarea.
+
+## Cambios quirúrgicos
+
+- No edites código, comentarios o formato adyacente.
+- No refactorices lo que no está roto.
+- Sigue el estilo existente.
+- Menciona código muerto ajeno; no lo borres.
+- Quita solo imports y símbolos que tu cambio dejó sin uso.
+
+## Ejecución con objetivo
+
+Define una comprobación verificable por paso. Criterios débiles como "que funcione" necesitan aclaración primero.

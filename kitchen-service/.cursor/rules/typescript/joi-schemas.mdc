@@ -1,0 +1,14 @@
+---
+description: Schemas Joi del API viven en presentation/api/schemas. validateRequest los ejecuta en la ruta.
+globs: src/presentation/**/*.ts
+alwaysApply: false
+---
+
+# Schemas Joi
+
+- Los schemas de request viven solo en `src/presentation/api/schemas/*.schema.ts`.
+- Toda ruta GET, POST, PUT y DELETE tiene su schema y pasa por `validateRequest` en `server.ts`.
+- El schema declara `params` y `query`. POST y PUT declaran también `body`. DELETE declara `body` solo si la ruta lo lee.
+- Usa Joi. No uses Zod.
+- Valida con `abortEarly: false` y `stripUnknown: true` (lo aplica el middleware). Params y query vacíos usan `Joi.object({})` para que las claves no declaradas se descarten.
+- El handler no ejecuta Joi ni arma el 400 de params, query o body. No vuelve a comprobar tipo, rango ni lista que el schema ya aceptó.
